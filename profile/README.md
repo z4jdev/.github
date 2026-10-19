@@ -52,18 +52,19 @@ what does and does not carry over.
 ## z4j (the control plane)
 
 [**z4j**](https://github.com/z4jdev/z4j) is the main application:
-server, dashboard, REST API, rule engine, audit log. One process per
-environment. Agents connect outbound over an HMAC-signed WebSocket; the
-dashboard surfaces every task, worker, queue and schedule event and
-exposes the operator controls.
+server, dashboard, REST API, rule engine, audit log. One deployment per
+environment: a single process on SQLite, several worker processes or
+replicas on PostgreSQL. Agents connect outbound over an HMAC-signed
+WebSocket; the dashboard surfaces every task, worker, queue and schedule
+event and exposes the operator controls.
 
 What an operator gets:
 
 - **Capability-aware controls.** Retry, cancel, bulk retry, purge,
   requeue dead-letter, restart worker, schedule CRUD, manual trigger,
-  each offered only where the connected adapter advertises it. Six
-  engines do not have six identical feature sets, and the dashboard does
-  not pretend they do.
+  each run only where the connected adapter advertises it; z4j refuses
+  the rest instead of faking them. Six engines do not have six identical
+  feature sets, and the dashboard does not pretend they do.
 - **Failure fingerprinting.** The same exception across runs, and across
   engines, collapses into one issue with an occurrence count and an
   open or recovered state.
@@ -74,8 +75,8 @@ What an operator gets:
   HMAC-chained log with issuer, target, source IP, timestamp and result;
   `z4j audit verify` checks the chain offline. The threat model, and the
   boundary the chain does not cover, are published in the docs.
-- **RBAC and MFA.** Three project-scoped roles (viewer, operator,
-  admin), opt-in TOTP MFA with recovery codes, Argon2id passwords, signed
+- **RBAC and MFA.** Four project-scoped roles (viewer, auditor,
+  operator, admin), opt-in TOTP MFA with recovery codes, Argon2id passwords, signed
   session cookies, CSRF tokens and scoped API keys.
 - **Reconciliation.** A background worker checks task state against the
   engine's own view where the engine exposes one, so a worker killed
@@ -105,7 +106,7 @@ Six Python task engines, all first-class. Mix them within a project.
 
 | Engine | Adapter | Notes |
 |---|---|---|
-| **Celery** | [z4j-celery](https://github.com/z4jdev/z4j-celery) | Widest coverage: pool restart through Celery's own control channel, broker-side rate limiting. |
+| **Celery** | [z4j-celery](https://github.com/z4jdev/z4j-celery) | Widest coverage: pool restart through Celery's own control channel, per-worker task rate limits. |
 | **RQ** | [z4j-rq](https://github.com/z4jdev/z4j-rq) | Redis-backed; Django and Flask both first-class. |
 | **Dramatiq** | [z4j-dramatiq](https://github.com/z4jdev/z4j-dramatiq) | Middleware-based capture, no decorator changes to your actors. |
 | **Huey** | [z4j-huey](https://github.com/z4jdev/z4j-huey) | Huey 2.4 and later, on Huey 2 and Huey 3. |
@@ -122,14 +123,16 @@ z4j surfaces schedules from your existing scheduler (celery-beat,
 rq-scheduler, APScheduler and the others below) so you can see them on
 the dashboard alongside tasks. Or you can run **z4j-scheduler** as the
 one scheduler across mixed engines, which is what makes the project
-genuinely different from viewer-grade tooling.
+useful for coordinating work across those engines.
 
-### Observation-only adapters
+### Native scheduler integrations
 
-These wrap the engine's native scheduler and surface its existing
-schedules in the dashboard without taking ownership. Use them when the
-scheduler you have meets your needs and you want the schedules visible
-alongside tasks.
+These integrate with the engine's existing scheduler. Supported producers
+can expose dashboard create, edit, pause, resume, delete and manual-run
+controls alongside their observed schedules. Each control requires the
+producer setup documented by its adapter and its advertised capability;
+the native scheduler continues to execute the schedules. Code-defined
+sources use durable overrides rather than rewriting application files.
 
 | Engine | Scheduler companion |
 |---|---|
@@ -176,10 +179,10 @@ What it does that the in-language schedulers do not:
   distinct instants and z4j fires once at each.
 
 ```bash
-pip install z4j-scheduler
-z4j-scheduler import --from celery --project myproject
-# brain URL and token come from --brain-url / --api-token or the
-# Z4J_SCHEDULER_BRAIN_* environment variables
+pip install 'z4j-scheduler[celery-import]'
+z4j-scheduler import --from celery --celery-app myapp.celery:app --project myproject
+# pass the brain URL with --brain-url (default http://localhost:7700); the
+# token comes from --api-token or Z4J_SCHEDULER_BRAIN_API_TOKEN
 ```
 
 Full comparison with celery-beat, django-celery-beat, rq-scheduler,
@@ -188,9 +191,10 @@ APScheduler and cron, including where those remain the right choice:
 
 ## Framework integrations
 
-One package per web framework. Each adapter picks up whichever engine
-adapter you installed alongside it; cross-stack combinations such as
-Flask + RQ or FastAPI + arq are first-class.
+One package per web framework. Each adapter registers the engines whose
+native handles you configure (Django discovers a configured Celery app;
+Flask and FastAPI take the engine handles you configure or pass), so
+cross-stack combinations such as Flask + RQ or FastAPI + arq are supported.
 
 - [**z4j-django**](https://github.com/z4jdev/z4j-django): an AppConfig
   integration; the agent starts when Django boots.
